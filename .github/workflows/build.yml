@@ -46,3 +46,75 @@ jobs:
             src/bluetooth/bthecho/**/x64/${{ matrix.configuration }}/**/*.inf
             src/bluetooth/bthecho/**/x64/${{ matrix.configuration }}/**/*.cat
           if-no-files-found: error
+  # Signs a Release build with the project's test-signing cert and publishes
+  # it as the "driver-latest" GitHub Release. librepods-windowsbridge's own
+  # release workflow downloads these assets into windows/driver/ so the app
+  # installer can bundle + auto-install the driver. Skipped on PRs from forks
+  # (no secret access there) - only runs on pushes to main / tags / manual runs.
+  sign-and-release:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch + retarget bthcli
+        shell: pwsh
+        run: ./setup.ps1
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build (Release, unsigned)
+        run: >
+          msbuild src/bluetooth/bthecho/bthecho.sln
+          /p:Configuration=Release
+          /p:Platform=x64
+          /p:SignMode=Off
+          /m
+
+      - name: Sign the catalog
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.DRIVER_SIGNING_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.DRIVER_SIGNING_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_BASE64))
+          $securePw = ConvertTo-SecureString -String $env:PFX_PASSWORD -Force -AsPlainText
+          $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePw
+
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe |
+              Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+
+          $outDir = Join-Path (Get-Location) 'src/bluetooth/bthecho/bthcli/sys/x64/Release/BthEchoSampleCli'
+          $cat = Join-Path $outDir 'kmdfsamples.cat'
+          & $signtool sign /v /fd SHA256 /sha1 $cert.Thumbprint /s My $cat
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+
+          Export-Certificate -Cert $cert -FilePath (Join-Path $outDir 'l2cap-bridge.cer') | Out-Null
+          Remove-Item $pfxPath -Force
+
+          # Rename to the generic names the app installer expects, in a flat
+          # dir that's easy to attach to the release.
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item (Join-Path $outDir 'BthEchoSampleCli.inf') $dist
+          Copy-Item (Join-Path $outDir 'BthEchoSampleCli.sys') $dist
+          Copy-Item $cat $dist
+          Copy-Item (Join-Path $outDir 'l2cap-bridge.cer') $dist
+          echo "DIST_DIR=$dist" >> $env:GITHUB_ENV
+
+      - name: Publish driver-latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: driver-latest
+          name: "Driver (latest signed build)"
+          body: >
+            Auto-published by CI on every push to main. Signed with the
+            project's test-signing certificate - target machines must be in
+            Windows test-signing mode (see BUILD.md) to load it.
+          prerelease: true
+          files: ${{ env.DIST_DIR }}/*

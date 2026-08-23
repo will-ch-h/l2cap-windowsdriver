@@ -22,13 +22,13 @@ Microsoft signing needed.
 
 ```powershell
 # one-time test cert
-$c = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=LibrePods Dev" `
+$c = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=L2CAP Bridge Dev" `
      -CertStoreLocation Cert:\CurrentUser\My -KeyUsage DigitalSignature `
      -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
 $t = (Get-Command signtool).Source   # from the EWDK/SDK
 
 & $t sign /v /fd SHA256 /a /sc Cert:\CurrentUser\My `
-     /n "LibrePods Dev" BthEchoSampleCli.sys
+     /n "L2CAP Bridge Dev" BthEchoSampleCli.sys
 # trust the test cert (Local Machine root + trusted publisher), then:
 bcdedit /set testsigning on    # reboot; Secure Boot must be off
 ```

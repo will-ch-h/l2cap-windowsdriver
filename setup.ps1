@@ -38,10 +38,10 @@ $inx = Join-Path $bth 'bthcli/sys/BthEchoSampleCli.inx'
 # 4. INF: bind to the AAP service node, set names.
 (Get-Content $inx -Raw) `
   -replace '\{c07508f2-b970-43ca-b5dd-cc4f2391bef4\}', '{74ec2172-0bad-4d01-8f77-997b2be0722a}' `
-  -replace '"TODO-Set-Provider"',     '"LibrePods"' `
-  -replace '"TODO-Set-Manufacturer"', '"LibrePods"' `
-  -replace '"Bluetooth Echo Sample Client"', '"LibrePods AAP L2CAP"' `
-  -replace 'BthEchoSampleCli\.SVCDESC = "BthEchoSampleCli"', 'BthEchoSampleCli.SVCDESC = "LibrePods AirPods AAP L2CAP channel"' |
+  -replace '"TODO-Set-Provider"',     '"L2CAP Bridge"' `
+  -replace '"TODO-Set-Manufacturer"', '"L2CAP Bridge"' `
+  -replace '"Bluetooth Echo Sample Client"', '"AirPods AAP L2CAP Channel"' `
+  -replace 'BthEchoSampleCli\.SVCDESC = "BthEchoSampleCli"', 'BthEchoSampleCli.SVCDESC = "AirPods AAP L2CAP Channel Driver"' |
   Set-Content $inx
 
 # --- canary: fail loudly if upstream moved and a replacement missed ----------

@@ -7,7 +7,12 @@ It exposes the AirPods **AAP control channel** over L2CAP so
 Bluetooth stack doesn't expose L2CAP to user mode).
 
 ## Download
-Download from the Github Actions Tab 
+
+- **Signed, ready to install:** the [`driver-latest` release](https://github.com/will-ch-h/l2cap-windowsdriver/releases/tag/driver-latest) —
+  auto-published by CI on every push to `main`, signed with this project's test-signing
+  certificate. This is what `librepods-windowsbridge`'s installer bundles automatically.
+- **Unsigned compile-check builds:** the Github Actions Tab (per-run artifacts, `Debug`/`Release`,
+  for verifying `setup.ps1` patches still build — not signed, won't load even in test mode).
 
 ## Forked from Microsoft's bthecho sample
 
@@ -38,6 +43,12 @@ The PSM (`0x1001`) is discovered from the AirPods SDP record by the unchanged
 client code — no hardcoding needed.
 
 ## Use
+
+Most people don't need to build this at all — grab the signed `driver-latest` release above,
+or just install `librepods-windowsbridge`, whose installer does it for you (test-signing mode
+still has to be enabled manually first; see that project's README).
+
+To build it yourself:
 
 ```powershell
 pwsh ./setup.ps1     # fetch + retarget into src/
