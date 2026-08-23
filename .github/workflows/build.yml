@@ -11,6 +11,10 @@ on:
     paths-ignore: ['**.md', 'LICENSE']
   workflow_dispatch:
 
+# Least privilege by default; only sign-and-release opts up to contents: write.
+permissions:
+  contents: read
+
 jobs:
   build:
     # windows-2022 ships the WDK preinstalled; windows-2025 dropped it.
@@ -52,7 +56,10 @@ jobs:
   # installer can bundle + auto-install the driver. Skipped on PRs from forks
   # (no secret access there) - only runs on pushes to main / tags / manual runs.
   sign-and-release:
-    if: github.event_name != 'pull_request'
+    # Only main and tags get signed + published. Without this, a push to any
+    # feature branch would overwrite the public driver-latest release with an
+    # unreviewed build.
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: windows-2022
     permissions:
       contents: write
@@ -95,7 +102,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
 
           Export-Certificate -Cert $cert -FilePath (Join-Path $outDir 'l2cap-bridge.cer') | Out-Null
+
+          # Scrub the private key from the runner as soon as signing is done:
+          # the imported key stays exportable, so any later step (including a
+          # third-party action) could otherwise read it back out.
           Remove-Item $pfxPath -Force
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force
 
           # Rename to the generic names the app installer expects, in a flat
           # dir that's easy to attach to the release.
