@@ -10,6 +10,8 @@ Fix a use after free and four other faults around disconnecting.
   the device was removed first. The request is now prepared when the connection
   is created, is sent whatever state the target is in, and a failure to send it
   ends the wait.
+  The connection deletes that request itself, after waiting for it. As a child
+  object it could be disposed first, while still in flight.
 - If the AirPods disconnected while the channel was still opening, that was
   forgotten and the app got a handle to a dead channel. Opening now fails.
 - If the opening failed as well, the event was never set, and deleting the
@@ -108,7 +110,7 @@ index fd34d26..173e510 100644
      // Event used to wait for disconnection
      // It is non-signaled when connection is in ConnectionStateDisconnecting
 diff --git a/bluetooth/bthecho/common/lib/connection.c b/bluetooth/bthecho/common/lib/connection.c
-index 36734a0..f6fd3d6 100644
+index 36734a0..d714f5b 100644
 --- a/bluetooth/bthecho/common/lib/connection.c
 +++ b/bluetooth/bthecho/common/lib/connection.c
 @@ -59,6 +59,18 @@ BthEchoConnectionObjectWaitForAndUninitializeContinuousReader(
@@ -130,7 +132,7 @@ index 36734a0..f6fd3d6 100644
  #ifdef ALLOC_PRAGMA
  #pragma alloc_text (PAGE, BthEchoRepeatReaderWaitForStop)
  #pragma alloc_text (PAGE, BthEchoConnectionObjectWaitForAndUninitializeContinuousReader)
-@@ -790,7 +802,13 @@ Return Value:
+@@ -790,7 +802,18 @@ Return Value:
          FALSE,
          NULL);
  
@@ -142,10 +144,15 @@ index 36734a0..f6fd3d6 100644
 +    {
 +        WdfObjectDelete(connection->ConnectDisconnectRequest);
 +    }
++
++    if (NULL != connection->DisconnectRequest)
++    {
++        WdfObjectDelete(connection->DisconnectRequest);
++    }
  }
  #pragma warning(pop) // enable 28118 again
  
-@@ -827,6 +845,13 @@ Return Value:
+@@ -827,6 +850,13 @@ Return Value:
  
      connection->ConnectionState = ConnectionStateInitialized;
  
@@ -159,18 +166,20 @@ index 36734a0..f6fd3d6 100644
      //
      // Initialize spinlock
      //
-@@ -859,10 +884,37 @@ Return Value:
+@@ -859,10 +889,39 @@ Return Value:
      }
  
      //
 -    // Initialize event
-+    // Prepare the request that closes the channel
++    // Prepare the request that closes the channel. The connection must not be
++    // its parent: children are disposed before the parent's cleanup callback,
++    // which is where we wait for this request. That callback deletes it.
      //
 -    
 -    KeInitializeEvent(&connection->DisconnectEvent, NotificationEvent, TRUE);
 +
 +    status = WdfRequestCreate(
-+        &attributes,
++        WDF_NO_OBJECT_ATTRIBUTES,
 +        DevCtxHdr->IoTarget,
 +        &connection->DisconnectRequest
 +        );
@@ -200,7 +209,7 @@ index 36734a0..f6fd3d6 100644
  
      //
      // Initalize list entry
-@@ -955,9 +1007,6 @@ exit:
+@@ -955,9 +1014,6 @@ exit:
      return status;
  }
  
@@ -210,7 +219,7 @@ index 36734a0..f6fd3d6 100644
  void
  BthEchoConnectionObjectDisconnectCompletion(
      _In_ WDFREQUEST  Request,
-@@ -1030,6 +1079,7 @@ Return Value:
+@@ -1030,6 +1086,7 @@ Return Value:
  --*/
  {
      struct _BRB_L2CA_CLOSE_CHANNEL * disconnectBrb;
@@ -218,7 +227,7 @@ index 36734a0..f6fd3d6 100644
  
      //
      // Cancel continuous readers for the connection
-@@ -1070,17 +1120,19 @@ Return Value:
+@@ -1070,17 +1127,19 @@ Return Value:
      }
  
      Connection->ConnectionState = ConnectionStateDisconnecting;
@@ -242,7 +251,7 @@ index 36734a0..f6fd3d6 100644
      
      disconnectBrb->BtAddress = Connection->RemoteAddress;
      disconnectBrb->ChannelHandle = Connection->ChannelHandle;
-@@ -1090,14 +1142,35 @@ Return Value:
+@@ -1090,14 +1149,35 @@ Return Value:
      // disconnected, hence we don't assert for success
      //
  
