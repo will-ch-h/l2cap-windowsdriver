@@ -1,0 +1,132 @@
+Give the driver its own name and match it to the AirPods.
+
+The file, service and catalog were still called after Microsoft's sample, so
+they could clash with any other driver made from it. They are now L2capBridge.
+The INF binds to the AirPods control service, and sets the provider and the
+names that Device Manager shows. The project file keeps its name.
+
+diff --git a/bluetooth/bthecho/bthcli/sys/BthEchoSampleCli.vcxproj b/bluetooth/bthecho/bthcli/sys/BthEchoSampleCli.vcxproj
+index 732428e..85ce67d 100644
+--- a/bluetooth/bthecho/bthcli/sys/BthEchoSampleCli.vcxproj
++++ b/bluetooth/bthecho/bthcli/sys/BthEchoSampleCli.vcxproj
+@@ -84,16 +84,16 @@
+     </ClCompile>
+   </ItemGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+-    <TargetName>BthEchoSampleCli</TargetName>
++    <TargetName>L2capBridge</TargetName>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
+-    <TargetName>BthEchoSampleCli</TargetName>
++    <TargetName>L2capBridge</TargetName>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+-    <TargetName>BthEchoSampleCli</TargetName>
++    <TargetName>L2capBridge</TargetName>
+   </PropertyGroup>
+   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
+-    <TargetName>BthEchoSampleCli</TargetName>
++    <TargetName>L2capBridge</TargetName>
+   </PropertyGroup>
+   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+     <ClCompile>
+diff --git a/bluetooth/bthecho/bthcli/sys/BthEchoSampleCli.inx b/bluetooth/bthecho/bthcli/sys/L2capBridge.inx
+similarity index 47%
+rename from bluetooth/bthecho/bthcli/sys/BthEchoSampleCli.inx
+rename to bluetooth/bthecho/bthcli/sys/L2capBridge.inx
+index 1002f10..e24898f 100644
+--- a/bluetooth/bthecho/bthcli/sys/BthEchoSampleCli.inx
++++ b/bluetooth/bthecho/bthcli/sys/L2capBridge.inx
+@@ -8,12 +8,12 @@
+ ;   PURPOSE.
+ ;
+ ;Module Name:
+-;    BthEchoSampleCli.inx
++;    L2capBridge.inx
+ ;
+ ;Abstract:
+-;    INF file for installing the Bluetooth Echo Sample Client
++;    INF file for installing the AirPods control channel driver
+ ;
+-;    devcon.exe BthEchoSampleCli.inf BTHENUM\{c07508f2-b970-43ca-b5dd-cc4f2391bef4}
++;    devcon.exe L2capBridge.inf BTHENUM\{74ec2172-0bad-4d01-8f77-997b2be0722a}
+ ;
+ ;--*/
+ 
+@@ -23,7 +23,7 @@ Class=Bluetooth
+ ClassGuid={e0cbf06c-cd8b-4647-bb8a-263b43f0f974}
+ Provider=%ProviderString%
+ DriverVer=06/21/2006,6.0.5842.0
+-CatalogFile=KmdfSamples.cat
++CatalogFile=L2capBridge.cat
+ PnpLockdown=1
+ 
+ [DestinationDirs]
+@@ -33,46 +33,46 @@ DefaultDestDir = 13
+ 1 = %DiskId1%,,,""
+ 
+ [SourceDisksFiles]
+-BthEchoSampleCli.sys  = 1,,
++L2capBridge.sys  = 1,,
+ 
+ ;*****************************************
+-; BthEchoSampleCli  Install Section
++; L2capBridge  Install Section
+ ;*****************************************
+ 
+ [Manufacturer]
+-%ManufacturerString%=Microsoft,NT$ARCH$.10.0.1..16299
++%ManufacturerString%=Models,NT$ARCH$.10.0.1..16299
+ 
+-[Microsoft.NT$ARCH$.10.0.1..16299]
+-%BthEchoSampleCli.DeviceDesc% = BthEchoSampleCli_Inst,BTHENUM\{c07508f2-b970-43ca-b5dd-cc4f2391bef4}
++[Models.NT$ARCH$.10.0.1..16299]
++%L2capBridge.DeviceDesc% = L2capBridge_Inst,BTHENUM\{74ec2172-0bad-4d01-8f77-997b2be0722a}
+ 
+-[BthEchoSampleCli_Inst.NT]
++[L2capBridge_Inst.NT]
+ CopyFiles=DriverStore_Dir
+ 
+ [DriverStore_Dir]
+-BthEchoSampleCli.sys
++L2capBridge.sys
+ 
+ ;-------------- Service installation
+-[BthEchoSampleCli_Inst.NT.Services]
+-AddService = BthEchoSampleCli,%SPSVCINST_ASSOCSERVICE%, BthEchoSampleCli_Service_Inst
++[L2capBridge_Inst.NT.Services]
++AddService = L2capBridge,%SPSVCINST_ASSOCSERVICE%, L2capBridge_Service_Inst
+ 
+-; -------------- BthEchoSampleCli driver install sections
+-[BthEchoSampleCli_Service_Inst]
+-DisplayName    = %BthEchoSampleCli.SVCDESC%
++; -------------- L2capBridge driver install sections
++[L2capBridge_Service_Inst]
++DisplayName    = %L2capBridge.SVCDESC%
+ ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+ StartType      = 3               ; SERVICE_DEMAND_START 
+ ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+-ServiceBinary  = %13%\BthEchoSampleCli.sys
++ServiceBinary  = %13%\L2capBridge.sys
+ 
+-[BthEchoSampleCli_Inst.NT.Wdf]
+-KmdfService =  BthEchoSampleCli, BthEchoSampleCli_Inst_wdfsect
++[L2capBridge_Inst.NT.Wdf]
++KmdfService =  L2capBridge, L2capBridge_Inst_wdfsect
+ 
+-[BthEchoSampleCli_Inst_wdfsect]
++[L2capBridge_Inst_wdfsect]
+ KmdfLibraryVersion = $KMDFVERSION$
+ 
+ [Strings]
+ SPSVCINST_ASSOCSERVICE= 0x00000002
+-ProviderString = "TODO-Set-Provider"
+-ManufacturerString = "TODO-Set-Manufacturer"
+-DiskId1 = "BthEchoSampleCli installation disk"
+-BthEchoSampleCli.DeviceDesc = "Bluetooth Echo Sample Client"
+-BthEchoSampleCli.SVCDESC = "BthEchoSampleCli"
++ProviderString = "L2CAP Bridge"
++ManufacturerString = "L2CAP Bridge"
++DiskId1 = "L2CAP Bridge installation disk"
++L2capBridge.DeviceDesc = "AirPods AAP L2CAP Channel"
++L2capBridge.SVCDESC = "AirPods AAP L2CAP Channel Driver"

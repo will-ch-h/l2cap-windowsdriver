@@ -42,15 +42,4 @@ foreach ($patch in Get-ChildItem (Join-Path $PSScriptRoot 'patches') -Filter *.p
     Write-Host "Applied $($patch.Name)"
 }
 
-# INF: bind to the AirPods service node, set names.
-$inx = Join-Path $bth 'bthcli/sys/BthEchoSampleCli.inx'
-(Get-Content $inx -Raw) `
-  -replace '\{c07508f2-b970-43ca-b5dd-cc4f2391bef4\}', '{74ec2172-0bad-4d01-8f77-997b2be0722a}' `
-  -replace '"TODO-Set-Provider"',     '"L2CAP Bridge"' `
-  -replace '"TODO-Set-Manufacturer"', '"L2CAP Bridge"' `
-  -replace '"Bluetooth Echo Sample Client"', '"AirPods AAP L2CAP Channel"' `
-  -replace 'BthEchoSampleCli\.SVCDESC = "BthEchoSampleCli"', 'BthEchoSampleCli.SVCDESC = "AirPods AAP L2CAP Channel Driver"' |
-  Set-Content $inx
-if ((Get-Content $inx -Raw) -notmatch '74ec2172-0bad-4d01-8f77-997b2be0722a') { throw "INF bind patch missed" }
-
 Write-Host "Ready. Now see BUILD.md."
