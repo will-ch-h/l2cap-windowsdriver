@@ -1,0 +1,288 @@
+Fix a use after free and four other faults around disconnecting.
+
+- The sample marked the connection as disconnecting, released the lock, and only
+  then cleared the event that closing the file waits for. If the AirPods
+  disconnected just as the app closed its handle, the close could see the event
+  still set and free the connection while the other thread was using it. The
+  event is now cleared under the lock.
+- If the disconnect request could not be sent, nothing ever set that event, and
+  closing the handle hung forever. That happens when memory runs out, or when
+  the device was removed first. The request is now prepared when the connection
+  is created, is sent whatever state the target is in, and a failure to send it
+  ends the wait.
+- If the AirPods disconnected while the channel was still opening, that was
+  forgotten and the app got a handle to a dead channel. Opening now fails.
+- If the opening failed as well, the event was never set, and deleting the
+  connection hung forever.
+- If memory ran out while a connection was being created, cleanup waited for an
+  event that did not exist yet and deleted a request that did not exist.
+
+client.c holds two copies of the opening code. Only the one for Windows 8 and
+later is compiled, so only that one is changed.
+
+diff --git a/bluetooth/bthecho/bthcli/sys/client.c b/bluetooth/bthecho/bthcli/sys/client.c
+index ec3a59c..f4685e7 100644
+--- a/bluetooth/bthecho/bthcli/sys/client.c
++++ b/bluetooth/bthecho/bthcli/sys/client.c
+@@ -677,6 +677,7 @@ Return Value:
+     struct _BRB_L2CA_OPEN_ENHANCED_CHANNEL *brb;    
+     PBTHECHOSAMPLE_CLIENT_CONTEXT DevCtx;
+     PBTHECHO_CONNECTION connection;
++    BOOLEAN disconnected;
+     
+     DevCtx = GetClientDeviceContext(WdfIoTargetGetDevice(Target));
+ 
+@@ -689,13 +690,6 @@ Return Value:
+ 
+     connection = (PBTHECHO_CONNECTION) brb->Hdr.ClientContext[0];
+ 
+-    //
+-    // In the client we don't check for ConnectionStateDisconnecting state 
+-    // because only file close generates disconnect which
+-    // cannot happen before create completes. And we complete Create
+-    // only after we process this completion.
+-    //
+-
+     if(NT_SUCCESS(status))
+     {
+         connection->OutMTU = brb->OutResults.Params.Mtu;
+@@ -703,7 +697,15 @@ Return Value:
+         connection->ChannelHandle = brb->ChannelHandle;
+         connection->RemoteAddress = brb->BtAddress;
+ 
++        //
++        // If the AirPods disconnected while the channel was opening, the
++        // indication callback set ConnectionStateDisconnecting and left closing
++        // the channel to us.
++        //
++        WdfSpinLockAcquire(connection->ConnectionLock);
++        disconnected = (connection->ConnectionState == ConnectionStateDisconnecting);
+         connection->ConnectionState = ConnectionStateConnected;
++        WdfSpinLockRelease(connection->ConnectionLock);
+ 
+         TraceEvents(TRACE_LEVEL_INFORMATION, DBG_CONNECT, 
+             "Connection (0x%x) established to server", brb->OutResults.Params.RetransmissionAndFlow.Mode); 
+@@ -712,7 +714,9 @@ Return Value:
+         // Call the function in device.c (BthEchoCliConnectionStateConnected)
+         // for any post processing after connection has been established
+         //
+-        status = BthEchoCliConnectionStateConnected(WdfRequestGetFileObject(Request), connection);
++        status = disconnected
++            ? STATUS_CONNECTION_DISCONNECTED
++            : BthEchoCliConnectionStateConnected(WdfRequestGetFileObject(Request), connection);
+         if (!NT_SUCCESS(status))
+         {
+             //
+@@ -726,7 +730,15 @@ Return Value:
+     }
+     else
+     {
++        WdfSpinLockAcquire(connection->ConnectionLock);
+         connection->ConnectionState = ConnectionStateConnectFailed;
++        WdfSpinLockRelease(connection->ConnectionLock);
++
++        //
++        // An early disconnect clears this event, and there is no channel whose
++        // closing would set it again. Cleanup of the connection waits for it.
++        //
++        KeSetEvent(&connection->DisconnectEvent, 0, FALSE);
+     }
+ 
+     //
+diff --git a/bluetooth/bthecho/common/inc/connection.h b/bluetooth/bthecho/common/inc/connection.h
+index fd34d26..173e510 100644
+--- a/bluetooth/bthecho/common/inc/connection.h
++++ b/bluetooth/bthecho/common/inc/connection.h
+@@ -142,6 +142,13 @@ typedef struct _BTHECHO_CONNECTION {
+     struct _BRB                             ConnectDisconnectBrb;
+     WDFREQUEST                              ConnectDisconnectRequest;
+ 
++    //
++    // Used once, to close the channel. Prepared when the connection is
++    // created, so that closing cannot fail for lack of memory.
++    //
++    struct _BRB                             DisconnectBrb;
++    WDFREQUEST                              DisconnectRequest;
++
+     //
+     // Event used to wait for disconnection
+     // It is non-signaled when connection is in ConnectionStateDisconnecting
+diff --git a/bluetooth/bthecho/common/lib/connection.c b/bluetooth/bthecho/common/lib/connection.c
+index 36734a0..f6fd3d6 100644
+--- a/bluetooth/bthecho/common/lib/connection.c
++++ b/bluetooth/bthecho/common/lib/connection.c
+@@ -59,6 +59,18 @@ BthEchoConnectionObjectWaitForAndUninitializeContinuousReader(
+     _In_ PBTHECHO_CONNECTION Connection
+     );
+ 
++_IRQL_requires_max_(DISPATCH_LEVEL)
++NTSTATUS
++FormatRequestWithBrb(
++    _In_ WDFIOTARGET IoTarget,
++    _In_ WDFREQUEST Request,
++    _In_ PBRB Brb,
++    _In_ size_t BrbSize
++    );
++
++EVT_WDF_REQUEST_COMPLETION_ROUTINE
++BthEchoConnectionObjectDisconnectCompletion;
++
+ #ifdef ALLOC_PRAGMA
+ #pragma alloc_text (PAGE, BthEchoRepeatReaderWaitForStop)
+ #pragma alloc_text (PAGE, BthEchoConnectionObjectWaitForAndUninitializeContinuousReader)
+@@ -790,7 +802,13 @@ Return Value:
+         FALSE,
+         NULL);
+ 
+-    WdfObjectDelete(connection->ConnectDisconnectRequest);
++    //
++    // NULL if creating the connection failed part way
++    //
++    if (NULL != connection->ConnectDisconnectRequest)
++    {
++        WdfObjectDelete(connection->ConnectDisconnectRequest);
++    }
+ }
+ #pragma warning(pop) // enable 28118 again
+ 
+@@ -827,6 +845,13 @@ Return Value:
+ 
+     connection->ConnectionState = ConnectionStateInitialized;
+ 
++    //
++    // Initialize event. This comes first because cleanup waits for it even
++    // if one of the steps below fails.
++    //
++
++    KeInitializeEvent(&connection->DisconnectEvent, NotificationEvent, TRUE);
++
+     //
+     // Initialize spinlock
+     //
+@@ -859,10 +884,37 @@ Return Value:
+     }
+ 
+     //
+-    // Initialize event
++    // Prepare the request that closes the channel
+     //
+-    
+-    KeInitializeEvent(&connection->DisconnectEvent, NotificationEvent, TRUE);
++
++    status = WdfRequestCreate(
++        &attributes,
++        DevCtxHdr->IoTarget,
++        &connection->DisconnectRequest
++        );
++
++    if (!NT_SUCCESS(status))
++    {
++        goto exit;
++    }
++
++    status = FormatRequestWithBrb(
++        DevCtxHdr->IoTarget,
++        connection->DisconnectRequest,
++        &connection->DisconnectBrb,
++        sizeof(struct _BRB_L2CA_CLOSE_CHANNEL)
++        );
++
++    if (!NT_SUCCESS(status))
++    {
++        goto exit;
++    }
++
++    WdfRequestSetCompletionRoutine(
++        connection->DisconnectRequest,
++        BthEchoConnectionObjectDisconnectCompletion,
++        connection
++        );
+ 
+     //
+     // Initalize list entry
+@@ -955,9 +1007,6 @@ exit:
+     return status;
+ }
+ 
+-EVT_WDF_REQUEST_COMPLETION_ROUTINE
+-BthEchoConnectionObjectDisconnectCompletion;
+-
+ void
+ BthEchoConnectionObjectDisconnectCompletion(
+     _In_ WDFREQUEST  Request,
+@@ -1030,6 +1079,7 @@ Return Value:
+ --*/
+ {
+     struct _BRB_L2CA_CLOSE_CHANNEL * disconnectBrb;
++    WDF_REQUEST_SEND_OPTIONS sendOptions;
+ 
+     //
+     // Cancel continuous readers for the connection
+@@ -1070,17 +1120,19 @@ Return Value:
+     }
+ 
+     Connection->ConnectionState = ConnectionStateDisconnecting;
+-    WdfSpinLockRelease(Connection->ConnectionLock);
+ 
+     //
+-    // We are now sending the disconnect, so clear the event.
++    // We are now sending the disconnect, so clear the event. This must happen
++    // before the lock is released: a file close that sees the new state waits
++    // for this event and then frees the connection.
+     //
+ 
+     KeClearEvent(&Connection->DisconnectEvent);
++    WdfSpinLockRelease(Connection->ConnectionLock);
+ 
+-    DevCtxHdr->ProfileDrvInterface.BthReuseBrb(&Connection->ConnectDisconnectBrb, BRB_L2CA_CLOSE_CHANNEL);
++    DevCtxHdr->ProfileDrvInterface.BthReuseBrb(&Connection->DisconnectBrb, BRB_L2CA_CLOSE_CHANNEL);
+ 
+-    disconnectBrb = (struct _BRB_L2CA_CLOSE_CHANNEL *) &(Connection->ConnectDisconnectBrb);
++    disconnectBrb = (struct _BRB_L2CA_CLOSE_CHANNEL *) &(Connection->DisconnectBrb);
+     
+     disconnectBrb->BtAddress = Connection->RemoteAddress;
+     disconnectBrb->ChannelHandle = Connection->ChannelHandle;
+@@ -1090,14 +1142,35 @@ Return Value:
+     // disconnected, hence we don't assert for success
+     //
+ 
+-    (void) BthEchoSharedSendBrbAsync(
+-        DevCtxHdr->IoTarget, 
+-        Connection->ConnectDisconnectRequest, 
+-        (PBRB) disconnectBrb,
+-        sizeof(*disconnectBrb),
+-        BthEchoConnectionObjectDisconnectCompletion,
+-        Connection
+-        );    
++    //
++    // Send it even if the framework has stopped the target, which it does when
++    // the device is removed. Otherwise it would be queued or refused.
++    //
++    WDF_REQUEST_SEND_OPTIONS_INIT(
++        &sendOptions,
++        WDF_REQUEST_SEND_OPTION_IGNORE_TARGET_STATE
++        );
++
++    if (FALSE == WdfRequestSend(
++        Connection->DisconnectRequest,
++        DevCtxHdr->IoTarget,
++        &sendOptions
++        ))
++    {
++        //
++        // The completion routine will not run, so do its work here. Without
++        // this, closing the file would wait forever.
++        //
++        TraceEvents(TRACE_LEVEL_ERROR, DBG_CONNECT,
++            "Sending disconnect failed, Status code %!STATUS!\n",
++            WdfRequestGetStatus(Connection->DisconnectRequest));
++
++        WdfSpinLockAcquire(Connection->ConnectionLock);
++        Connection->ConnectionState = ConnectionStateDisconnected;
++        WdfSpinLockRelease(Connection->ConnectionLock);
++
++        KeSetEvent(&Connection->DisconnectEvent, 0, FALSE);
++    }
+ 
+     return TRUE;
+ }
