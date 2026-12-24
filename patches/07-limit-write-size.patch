@@ -1,0 +1,31 @@
+Refuse a message larger than the AirPods accept.
+
+One write is one L2CAP message, and L2CAP does not allow a message above the
+size agreed when the channel was opened. The sample passed any size down.
+
+diff --git a/bluetooth/bthecho/bthcli/sys/queue.c b/bluetooth/bthecho/bthcli/sys/queue.c
+index 6f1e244..d7bae72 100644
+--- a/bluetooth/bthecho/bthcli/sys/queue.c
++++ b/bluetooth/bthecho/bthcli/sys/queue.c
+@@ -108,10 +108,19 @@ Arguments:
+     struct _BRB_L2CA_ACL_TRANSFER * brb = NULL;    
+     PBTHECHO_CONNECTION connection;
+     
+-    UNREFERENCED_PARAMETER(Length);
+-
+     connection =  GetFileContext(WdfRequestGetFileObject(Request))->Connection;
+ 
++    //
++    // One write is one message, and L2CAP does not allow a message above the
++    // size that the AirPods accepted when the channel was opened. Zero would
++    // mean that the Bluetooth stack did not report one.
++    //
++    if (0 != connection->OutMTU && Length > connection->OutMTU)
++    {
++        status = STATUS_INVALID_BUFFER_SIZE;
++        goto exit;
++    }
++
+     DevCtx = GetClientDeviceContext(WdfIoQueueGetDevice(Queue));
+ 
+     status = WdfRequestRetrieveInputMemory(
