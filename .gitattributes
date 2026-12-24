@@ -1,0 +1,4 @@
+# Exact bytes matter: patches must apply and hashes must match.
+*.patch text eol=lf
+*.sha256 text eol=lf
+*.inx text eol=crlf
