@@ -1,8 +1,8 @@
 name: build-driver
 
-# Compile-checks the retargeted bthcli driver. Output is an UNSIGNED .sys — to
-# load it, self-sign and enable test mode (see BUILD.md). The point of this
-# workflow is to catch setup.ps1 patches that break the build.
+# Builds the driver to check that the patches still compile. It only keeps
+# UNSIGNED files as artifacts of the run. It never signs or publishes, so no
+# signing key is needed here (BUILD.md explains signing).
 
 on:
   push:
@@ -11,122 +11,43 @@ on:
     paths-ignore: ['**.md', 'LICENSE']
   workflow_dispatch:
 
-# Least privilege by default; only sign-and-release opts up to contents: write.
 permissions:
   contents: read
 
 jobs:
   build:
     # windows-2022 ships the WDK preinstalled; windows-2025 dropped it.
-    # ponytail: if 2022 is ever retired, switch to NuGet WDK (Microsoft.Windows.WDK.x64)
-    # which works on any image but needs the .vcxproj to reference the package.
     runs-on: windows-2022
     strategy:
       matrix:
         configuration: [Debug, Release]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
-      - name: Fetch + retarget bthcli
+      - name: Fetch and patch the sample
         shell: pwsh
         run: ./setup.ps1
 
-      - uses: microsoft/setup-msbuild@v2
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
 
+      # Only the shared library and the AirPods driver. The solution also holds
+      # the sample's server driver and test apps, which are not used.
       - name: Build
-        run: >
-          msbuild src/bluetooth/bthecho/bthecho.sln
-          /p:Configuration=${{ matrix.configuration }}
-          /p:Platform=x64
-          /p:SignMode=Off
-          /m
-
-      - name: Upload driver package
-        uses: actions/upload-artifact@v4
-        with:
-          name: aapl2cap-${{ matrix.configuration }}-x64-unsigned
-          path: |
-            src/bluetooth/bthecho/**/x64/${{ matrix.configuration }}/**/*.sys
-            src/bluetooth/bthecho/**/x64/${{ matrix.configuration }}/**/*.inf
-            src/bluetooth/bthecho/**/x64/${{ matrix.configuration }}/**/*.cat
-          if-no-files-found: error
-  # Signs a Release build with the project's test-signing cert and publishes
-  # it as the "driver-latest" GitHub Release. librepods-windowsbridge's own
-  # release workflow downloads these assets into windows/driver/ so the app
-  # installer can bundle + auto-install the driver. Skipped on PRs from forks
-  # (no secret access there) - only runs on pushes to main / tags / manual runs.
-  sign-and-release:
-    # Only main and tags get signed + published. Without this, a push to any
-    # feature branch would overwrite the public driver-latest release with an
-    # unreviewed build.
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
-    runs-on: windows-2022
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Fetch + retarget bthcli
         shell: pwsh
-        run: ./setup.ps1
-
-      - uses: microsoft/setup-msbuild@v2
-
-      - name: Build (Release, unsigned)
-        run: >
-          msbuild src/bluetooth/bthecho/bthecho.sln
-          /p:Configuration=Release
-          /p:Platform=x64
-          /p:SignMode=Off
-          /m
-
-      - name: Sign the catalog
-        shell: pwsh
-        env:
-          PFX_BASE64: ${{ secrets.DRIVER_SIGNING_PFX_BASE64 }}
-          PFX_PASSWORD: ${{ secrets.DRIVER_SIGNING_PFX_PASSWORD }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $pfxPath = Join-Path $env:RUNNER_TEMP 'signing.pfx'
-          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_BASE64))
-          $securePw = ConvertTo-SecureString -String $env:PFX_PASSWORD -Force -AsPlainText
-          $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePw
+          foreach ($project in 'common/lib/bthecho.vcxproj', 'bthcli/sys/BthEchoSampleCli.vcxproj') {
+              msbuild "src/bluetooth/bthecho/$project" /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 /p:SignMode=Off /m
+              if ($LASTEXITCODE -ne 0) { throw "$project failed to build" }
+          }
 
-          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe |
-              Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $signtool) { throw "signtool.exe not found" }
-
-          $outDir = Join-Path (Get-Location) 'src/bluetooth/bthecho/bthcli/sys/x64/Release/BthEchoSampleCli'
-          $cat = Join-Path $outDir 'kmdfsamples.cat'
-          & $signtool sign /v /fd SHA256 /sha1 $cert.Thumbprint /s My $cat
-          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
-
-          Export-Certificate -Cert $cert -FilePath (Join-Path $outDir 'l2cap-bridge.cer') | Out-Null
-
-          # Scrub the private key from the runner as soon as signing is done:
-          # the imported key stays exportable, so any later step (including a
-          # third-party action) could otherwise read it back out.
-          Remove-Item $pfxPath -Force
-          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force
-
-          # Rename to the generic names the app installer expects, in a flat
-          # dir that's easy to attach to the release.
-          $dist = Join-Path $env:RUNNER_TEMP 'dist'
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item (Join-Path $outDir 'BthEchoSampleCli.inf') $dist
-          Copy-Item (Join-Path $outDir 'BthEchoSampleCli.sys') $dist
-          Copy-Item $cat $dist
-          Copy-Item (Join-Path $outDir 'l2cap-bridge.cer') $dist
-          echo "DIST_DIR=$dist" >> $env:GITHUB_ENV
-
-      - name: Publish driver-latest release
-        uses: softprops/action-gh-release@v2
+      - name: Keep the driver package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          tag_name: driver-latest
-          name: "Driver (latest signed build)"
-          body: >
-            Auto-published by CI on every push to main. Signed with the
-            project's test-signing certificate - target machines must be in
-            Windows test-signing mode (see BUILD.md) to load it.
-          prerelease: true
-          files: ${{ env.DIST_DIR }}/*
+          name: L2capBridge-${{ matrix.configuration }}-x64-unsigned
+          path: |
+            src/bluetooth/bthecho/bthcli/sys/x64/${{ matrix.configuration }}/*/L2capBridge.sys
+            src/bluetooth/bthecho/bthcli/sys/x64/${{ matrix.configuration }}/*/L2capBridge.inf
+            src/bluetooth/bthecho/bthcli/sys/x64/${{ matrix.configuration }}/*/L2capBridge.cat
+          if-no-files-found: error
