@@ -1,0 +1,72 @@
+Let only one program, run by a signed-in user, open the AirPods.
+
+The sample sets no access rules, so Windows' defaults apply, and any number of
+programs can open the device at once. The INF now allows only the system,
+administrators and signed-in users, applies that to every name below the device
+(FILE_DEVICE_SECURE_OPEN), and allows one handle at a time. These settings have
+to be in the INF: the apps open the object made by the Bluetooth bus driver,
+which this driver cannot change.
+
+Windows leaves three gaps, which the driver closes when it is opened:
+- names below the device, which a driver for an exclusive device must refuse;
+- opens relative to an existing handle, which skip the exclusive check;
+- read-only opens. Windows stops a low-integrity process from writing to the
+  device but not from reading it, and any open connects to the AirPods. The
+  apps always ask for both.
+
+diff --git a/bluetooth/bthecho/bthcli/sys/L2capBridge.inx b/bluetooth/bthecho/bthcli/sys/L2capBridge.inx
+index e24898f..cc32db8 100644
+--- a/bluetooth/bthecho/bthcli/sys/L2capBridge.inx
++++ b/bluetooth/bthecho/bthcli/sys/L2capBridge.inx
+@@ -51,6 +51,15 @@ CopyFiles=DriverStore_Dir
+ [DriverStore_Dir]
+ L2capBridge.sys
+ 
++;-------------- Who may open the device
++[L2capBridge_Inst.NT.HW]
++AddReg = L2capBridge_Access
++
++[L2capBridge_Access]
++HKR,,DeviceCharacteristics,0x10001,0x100 ; FILE_DEVICE_SECURE_OPEN
++HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)" ; system, administrators, signed-in users
++HKR,,Exclusive,0x10001,1                 ; one handle at a time
++
+ ;-------------- Service installation
+ [L2capBridge_Inst.NT.Services]
+ AddService = L2capBridge,%SPSVCINST_ASSOCSERVICE%, L2capBridge_Service_Inst
+diff --git a/bluetooth/bthecho/bthcli/sys/device.c b/bluetooth/bthecho/bthcli/sys/device.c
+index 177fb82..6477211 100644
+--- a/bluetooth/bthecho/bthcli/sys/device.c
++++ b/bluetooth/bthecho/bthcli/sys/device.c
+@@ -334,9 +334,31 @@ Arguments:
+     PBTHECHOSAMPLE_CLIENT_CONTEXT devCtx = GetClientDeviceContext(Device);
+     PBTHECHOSAMPLE_CLIENT_FILE_CONTEXT fileCtx = GetFileContext(FileObject);
+     BTHDDI_SDP_PARSE_INTERFACE sdpParseInterface;
++    WDF_REQUEST_PARAMETERS parameters;
++    PFILE_OBJECT wdmFileObject;
++    const ACCESS_MASK readWrite = FILE_READ_DATA | FILE_WRITE_DATA;
+         
+     PAGED_CODE();
+ 
++    //
++    // Refuse what Windows does not cover: names below the device, opens
++    // relative to another handle (these skip the exclusive check), and
++    // read-only opens (the default integrity label stops a low-integrity
++    // process from writing, but not from reading).
++    //
++    WDF_REQUEST_PARAMETERS_INIT(&parameters);
++    WdfRequestGetParameters(Request, &parameters);
++    wdmFileObject = WdfFileObjectWdmGetFileObject(FileObject);
++
++    if (NULL == wdmFileObject ||
++        0 != wdmFileObject->FileName.Length ||
++        NULL != wdmFileObject->RelatedFileObject ||
++        readWrite != (parameters.Parameters.Create.SecurityContext->DesiredAccess & readWrite))
++    {
++        status = STATUS_ACCESS_DENIED;
++        goto exit;
++    }
++
+     //
+     // We need to obtained PSM from the server
+     // For this, first we retrieve the SDP record
