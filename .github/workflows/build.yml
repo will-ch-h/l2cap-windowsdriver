@@ -42,6 +42,18 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "$project failed to build" }
           }
 
+      # The build's own INF check cannot load its library on this runner, and says so without failing.
+      - name: Check the INF
+        shell: pwsh
+        run: |
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Tools" -Recurse -Filter infverif.exe |
+              Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName | Select-Object -Last 1
+          if (-not $tool) { throw 'infverif.exe was not found' }
+          $inf = Get-ChildItem "src/bluetooth/bthecho/bthcli/sys/x64/${{ matrix.configuration }}/*/L2capBridge.inf"
+          if (@($inf).Count -ne 1) { throw 'Expected one L2capBridge.inf' }
+          & $tool.FullName /v /w $inf.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'The INF is not valid' }
+
       - name: Keep the driver package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
