@@ -1,0 +1,61 @@
+Check the service record from the AirPods before following it.
+
+The record comes from the remote device. The sample looked for the end of a list
+as a null pointer, but these lists end by pointing back to their own head. An
+empty list, or a protocol entry with no channel number, made the driver treat
+the head as an entry and read memory outside it.
+
+Also release the parser interface, which the sample asked for on every open and
+never gave back.
+
+diff --git a/bluetooth/bthecho/bthcli/sys/client.c b/bluetooth/bthecho/bthcli/sys/client.c
+index f4685e7..d0e8d4b 100644
+--- a/bluetooth/bthecho/bthcli/sys/client.c
++++ b/bluetooth/bthecho/bthcli/sys/client.c
+@@ -496,9 +496,11 @@ Return Value:
+ 
+     //
+     // Get the next sequence.
++    // An empty list points back to its own head, which is not a node.
+     //
+-    
+-    if(nodeProtoDescList->u.sequence.Link.Flink == NULL)
++
++    if(nodeProtoDescList->u.sequence.Link.Flink == NULL ||
++       nodeProtoDescList->u.sequence.Link.Flink == &nodeProtoDescList->u.sequence.Link)
+     {
+         goto SdpFormatError;
+     }
+@@ -510,7 +512,8 @@ Return Value:
+         goto SdpFormatError;
+     }
+ 
+-    if(nodeProto0->u.sequence.Link.Flink == NULL)
++    if(nodeProto0->u.sequence.Link.Flink == NULL ||
++       nodeProto0->u.sequence.Link.Flink == &nodeProto0->u.sequence.Link)
+     {
+         goto SdpFormatError;
+     }
+@@ -526,7 +529,8 @@ Return Value:
+         goto SdpFormatError;
+     }
+     
+-    if(nodeProto0UUID->hdr.Link.Flink == NULL)
++    if(nodeProto0UUID->hdr.Link.Flink == NULL ||
++       nodeProto0UUID->hdr.Link.Flink == &nodeProto0->u.sequence.Link)
+     {
+         goto SdpFormatError;
+     }
+diff --git a/bluetooth/bthecho/bthcli/sys/device.c b/bluetooth/bthecho/bthcli/sys/device.c
+index 14966d3..40830bc 100644
+--- a/bluetooth/bthecho/bthcli/sys/device.c
++++ b/bluetooth/bthecho/bthcli/sys/device.c
+@@ -403,6 +403,8 @@ Arguments:
+         serverSdpRecord,
+         &fileCtx->ServerPsm
+         );
++
++    sdpParseInterface.Interface.InterfaceDereference(sdpParseInterface.Interface.Context);
+     
+     if (!NT_SUCCESS(status))
+     {
