@@ -1,0 +1,80 @@
+Disconnect as soon as the last handle is closed.
+
+The sample disconnects only when Windows closes the file, which waits for every
+read to finish. A read can wait forever, so a program that closed its handle
+without cancelling its read kept the channel open. Now that the device is
+exclusive, nothing else could have opened it either.
+
+diff --git a/bluetooth/bthecho/bthcli/sys/device.c b/bluetooth/bthecho/bthcli/sys/device.c
+index 6477211..14966d3 100644
+--- a/bluetooth/bthecho/bthcli/sys/device.c
++++ b/bluetooth/bthecho/bthcli/sys/device.c
+@@ -37,6 +37,7 @@ Environment:
+ #ifdef ALLOC_PRAGMA
+ #pragma alloc_text (PAGE, BthEchoCliEvtDriverDeviceAdd)
+ #pragma alloc_text (PAGE, BthEchoCliEvtDeviceFileCreate)
++#pragma alloc_text (PAGE, BthEchoCliEvtFileCleanup)
+ #pragma alloc_text (PAGE, BthEchoCliEvtFileClose)
+ #endif
+ 
+@@ -98,7 +99,7 @@ Return Value:
+         &fileobjectConfig,
+         BthEchoCliEvtDeviceFileCreate,
+         BthEchoCliEvtFileClose,
+-        WDF_NO_EVENT_CALLBACK // Cleanup
++        BthEchoCliEvtFileCleanup
+         );
+ 
+     //
+@@ -441,6 +442,38 @@ exit:
+     }
+ }
+ 
++VOID
++BthEchoCliEvtFileCleanup(
++    _In_ WDFFILEOBJECT  FileObject
++    )
++/*++
++Description:
++
++    This routine is invoked by Framework when the last handle is closed.
++
++    Close comes only after every read has completed, and a read can wait
++    forever. Start disconnecting here, so that an application that closes its
++    handle without cancelling its reads does not keep the channel, and with it
++    the exclusive device, open.
++
++Arguments:
++
++    FileObject - File object whose last handle was closed
++
++--*/
++{
++    PBTHECHO_CONNECTION connection;
++
++    PAGED_CODE();
++
++    connection = GetFileContext(FileObject)->Connection;
++
++    if (NULL != connection)
++    {
++        BthEchoConnectionObjectRemoteDisconnect(connection->DevCtxHdr, connection);
++    }
++}
++
+ VOID
+ BthEchoCliEvtFileClose(
+     _In_ WDFFILEOBJECT  FileObject
+diff --git a/bluetooth/bthecho/bthcli/sys/device.h b/bluetooth/bthecho/bthcli/sys/device.h
+index 640cf2c..7b26be9 100644
+--- a/bluetooth/bthecho/bthcli/sys/device.h
++++ b/bluetooth/bthecho/bthcli/sys/device.h
+@@ -79,6 +79,8 @@ EVT_WDF_DEVICE_SELF_MANAGED_IO_INIT BthEchoCliEvtDeviceSelfManagedIoInit;
+ 
+ EVT_WDF_DEVICE_FILE_CREATE BthEchoCliEvtDeviceFileCreate;
+ 
++EVT_WDF_FILE_CLEANUP BthEchoCliEvtFileCleanup;
++
+ EVT_WDF_FILE_CLOSE BthEchoCliEvtFileClose;
+ 
+ NTSTATUS
